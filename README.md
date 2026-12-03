@@ -169,6 +169,10 @@ XGBoost on 25 selected variables, test set (19,870 encounters):
 
 ![Prefect UI](screenshots/3_prefect_ui_deployments.png)
 
+**API – `uvicorn app:app --reload --host 0.0.0.0 --port 8000`**
+
+![Uvicorn](screenshots/8_terminal_uvicorn.png)
+
 **API – `POST /predict` in Swagger (200)**
 
 ![Prediction](screenshots/4_api_predict_200.png)
