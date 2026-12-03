@@ -12,6 +12,7 @@ Usage (inside the venv, from the project folder):
     python pipeline_prefect.py --flow entrainement # same as 'train'
     python pipeline_prefect.py --flow evaluate     # load the model + evaluate it
     python pipeline_prefect.py --flow predict      # load the model + predict
+    python pipeline_prefect.py --flow api          # start the FastAPI app (Ctrl+C to stop)
     python pipeline_prefect.py --flow clean        # remove generated files
     python pipeline_prefect.py --flow train --optimize   # train with hyperparameter tuning
 """
@@ -33,8 +34,13 @@ MAIN_PY = "main.py"
 REQUIREMENTS = "requirements.txt"
 
 # Quality and security tools only look at our own files, not the venv or the data
-CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
+CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
 TESTS_DIR = "tests"
+
+# FastAPI server: listen on every network interface so the API is reachable
+# from Windows and from other machines, as asked in the atelier
+API_HOST = os.environ.get("API_HOST", "0.0.0.0")  # nosec B104
+API_PORT = os.environ.get("API_PORT", "8000")
 
 
 def _run(cmd):
@@ -164,6 +170,13 @@ def predict(n_samples: int = 10):
     _main("predict", "--n-samples", str(n_samples))
 
 
+@task(name="start-api")
+def start_api():
+    """Start the FastAPI app with uvicorn (runs until Ctrl+C)."""
+    get_run_logger().info("API docs: http://127.0.0.1:%s/docs", API_PORT)
+    _run([PYTHON, "-m", "uvicorn", "app:app", "--host", API_HOST, "--port", API_PORT])
+
+
 # ----------------------------------------------------------------------------
 # Flows
 # ----------------------------------------------------------------------------
@@ -224,6 +237,12 @@ def flow_all(optimize: bool = False):
     predict()
 
 
+@flow(name="api", log_prints=True)
+def flow_api():
+    load_model()  # fail early if there is no trained model
+    start_api()
+
+
 @flow(name="clean", log_prints=True)
 def flow_clean():
     """Remove generated files (the saved model in models/ is kept)."""
@@ -243,6 +262,7 @@ FLOWS = {
     "evaluate": flow_evaluate,
     "predict": flow_predict,
     "all": flow_all,
+    "api": flow_api,
     "clean": flow_clean,
 }
 

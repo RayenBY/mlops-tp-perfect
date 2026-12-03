@@ -14,6 +14,7 @@ code checks, data preparation, training, evaluation, prediction, and daily sched
 ├── main.py                    # runs one step of model_pipeline.py from the command line
 ├── pipeline_prefect.py        # Prefect tasks and flows
 ├── deploiement_prefect.py     # Prefect deployments + daily schedules
+├── app.py                     # FastAPI REST API exposing predict()
 ├── tests/                     # unit tests (pytest)
 ├── screenshots/               # Prefect server, worker and UI screenshots
 ├── requirements.txt
@@ -65,6 +66,7 @@ python pipeline_prefect.py --flow <name>
 | `evaluate` | load the model → evaluate it |
 | `predict` | predictions on test patients |
 | `all` | git pull → install → code checks → prepare → select → train → save → load → evaluate → predict |
+| `api` | load the model → start the FastAPI app (see below) |
 | `clean` | delete generated files (keeps the saved model) |
 
 Add `--optimize` to `train` or `all` to tune the hyperparameters (slow).
@@ -96,6 +98,46 @@ prefect deployment run 'all/ml-pipeline-all'
 prefect deployment run 'train/ml-pipeline-train'
 ```
 
+## REST API (`app.py`) – Atelier 4
+
+`app.py` exposes the `predict()` function with **FastAPI**. The trained model is loaded
+from disk when the API starts (path in `MODEL_PATH`, default `models/modele_readmission_25.pkl`).
+
+```bash
+uvicorn app:app --reload --host 0.0.0.0 --port 8000
+# or through Prefect:
+python pipeline_prefect.py --flow api
+```
+
+Interactive documentation (Swagger): http://127.0.0.1:8000/docs
+
+| Route | Method | What it does |
+|-------|--------|--------------|
+| `/` | GET | checks the API is up and the model is loaded |
+| `/predict` | POST | predicts readmission for one patient |
+
+Example request:
+
+```bash
+curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -d '{
+  "race": "Caucasian", "admission_type_id": 1, "discharge_disposition_id": 2,
+  "admission_source_id": 7, "time_in_hospital": 1, "payer_code": "Unknown",
+  "medical_specialty": "Cardiology", "num_lab_procedures": 28, "num_procedures": 0,
+  "num_medications": 15, "number_emergency": 0, "number_inpatient": 0,
+  "diag_3": "Diabetes", "number_diagnoses": 4, "insulin": "Down", "change": "Ch",
+  "diabetesMed": "Yes", "age_num": 75, "total_visites": 0, "nb_changements_med": 1
+}'
+```
+
+Response:
+
+```json
+{"prediction": 1, "label": "Readmis", "proba_readmis": 0.5855}
+```
+
+Errors: `422` if a field is missing or invalid, `503` if no model is loaded,
+`500` if the prediction fails.
+
 ## Tests
 
 ```bash
@@ -103,7 +145,7 @@ python -m pytest
 ```
 
 The tests cover diagnosis grouping, data preparation (on a sample of the dataset),
-saving and loading the model, and prediction.
+saving and loading the model, prediction, and the API routes.
 
 ## Results
 
@@ -126,3 +168,19 @@ XGBoost on 25 selected variables, test set (19,870 encounters):
 **Prefect UI – Deployments**
 
 ![Prefect UI](screenshots/3_prefect_ui_deployments.png)
+
+**API – `POST /predict` in Swagger (200)**
+
+![Prediction](screenshots/4_api_predict_200.png)
+
+**API – missing field (422)**
+
+![Validation error](screenshots/5_api_predict_422_missing_field.png)
+
+**`python pipeline_prefect.py --flow api`**
+
+![Prefect api flow](screenshots/6_terminal_prefect_flow_api.png)
+
+**Prefect UI – `api` flow runs**
+
+![Prefect api runs](screenshots/7_prefect_ui_api_runs.png)
