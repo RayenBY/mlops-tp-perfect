@@ -9,33 +9,59 @@ or through Prefect:
     python pipeline_prefect.py --flow api
 
 Interactive documentation (Swagger): http://127.0.0.1:8000/docs
+Web form to test a prediction:       http://127.0.0.1:8000/ui
+
+Where the model comes from:
+    MODEL_URI  set   -> an MLflow model (folder exported by 'python main.py export',
+                        or a URI like models:/readmission-xgboost/latest). Used in Docker.
+    MODEL_URI  unset -> the .pkl file in MODEL_PATH (default models/modele_readmission_25.pkl)
 """
 
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from model_pipeline import load_model, predict
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "models/modele_readmission_25.pkl")
+MODEL_URI = os.environ.get("MODEL_URI")
+UI_PAGE = Path(__file__).resolve().parent / "ui.html"
 
-# Filled at startup by lifespan(): {"pipeline": ..., "columns": [...]}
+# Filled at startup by lifespan(): {"pipeline": ..., "columns": [...], "source": ...}
 model = {}
+
+
+def load_mlflow_model(uri):
+    """Load a model folder saved by mlflow.sklearn and the raw columns it needs
+    (read from the signature in its MLmodel file)."""
+    import mlflow.sklearn
+    from mlflow.models import Model
+
+    pipeline = mlflow.sklearn.load_model(uri)
+    columns = Model.load(uri).get_input_schema().input_names()
+    return pipeline, columns
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Load the trained model from disk once, when the API starts."""
+    """Load the trained model once, when the API starts."""
+    source = MODEL_URI or MODEL_PATH
     try:
-        model["pipeline"], model["columns"] = load_model(MODEL_PATH)
-        print(f"Model loaded from {MODEL_PATH}")
-    except FileNotFoundError as e:
+        if MODEL_URI:
+            model["pipeline"], model["columns"] = load_mlflow_model(MODEL_URI)
+        else:
+            model["pipeline"], model["columns"] = load_model(MODEL_PATH)
+        model["source"] = source
+        print(f"Model loaded from {source}")
+    except Exception as e:
         # The API still starts; /predict answers 503 until a model exists
-        print(f"WARNING: {e}")
+        print(f"WARNING: no model loaded from {source}: {e}")
     yield
     model.clear()
 
@@ -125,8 +151,14 @@ def home():
     return {
         "message": "Readmission prediction API - see /docs",
         "model_loaded": "pipeline" in model,
-        "model_path": MODEL_PATH,
+        "model_source": MODEL_URI or MODEL_PATH,
     }
+
+
+@app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+def ui():
+    """Web form to fill in a patient and get the prediction."""
+    return UI_PAGE.read_text(encoding="utf-8")
 
 
 @app.post("/predict", response_model=Prediction)
@@ -146,7 +178,7 @@ def predict_readmission(patient: Patient):
     if "pipeline" not in model:
         raise HTTPException(
             status_code=503,
-            detail=f"Model not loaded: {MODEL_PATH} not found. Train and save the model first.",
+            detail=f"Model not loaded from {MODEL_URI or MODEL_PATH}. Train and save it first.",
         )
     try:
         X = pd.DataFrame([patient.model_dump()])

@@ -1,0 +1,9 @@
+# Send only what the image needs to Docker (keeps the image small and the build fast):
+# no data, no venv, no tests, no MLflow database, no screenshots.
+*
+!requirements-docker.txt
+!model_pipeline.py
+!app.py
+!ui.html
+!mlflow_model/
+!mlflow_model/**

@@ -30,7 +30,6 @@ import mlflow
 import mlflow.sklearn
 import numpy as np
 import pandas as pd
-from matplotlib.figure import Figure  # draws to a file, no window needed
 from mlflow.models import infer_signature
 from sklearn.compose import ColumnTransformer
 from sklearn.feature_selection import SelectKBest, f_classif
@@ -70,10 +69,14 @@ REGISTERED_MODEL_NAME = "readmission-xgboost"  # name in the MLflow Model Regist
 
 
 def setup_mlflow():
-    """Point MLflow at the project's SQLite database and select the experiment."""
+    """Point MLflow at the project's SQLite database (or at the MLflow server given in
+    MLFLOW_TRACKING_URI) and select the experiment."""
     mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
     if mlflow.get_experiment_by_name(MLFLOW_EXPERIMENT) is None:
-        mlflow.create_experiment(MLFLOW_EXPERIMENT, artifact_location=MLFLOW_ARTIFACTS_DIR.as_uri())
+        # local database: artifacts in mlartifacts/; MLflow server: the server stores them
+        local = MLFLOW_TRACKING_URI.startswith("sqlite")
+        location = MLFLOW_ARTIFACTS_DIR.as_uri() if local else None
+        mlflow.create_experiment(MLFLOW_EXPERIMENT, artifact_location=location)
     mlflow.set_experiment(MLFLOW_EXPERIMENT)
     print(f"[mlflow] Tracking URI: {MLFLOW_TRACKING_URI} | experiment: {MLFLOW_EXPERIMENT}")
 
@@ -516,6 +519,9 @@ def _log_evaluation_to_mlflow(metrics, cm, report):
     """Log the test metrics, confusion matrix image and report to the active MLflow run."""
     for name, value in metrics.items():
         mlflow.log_metric(f"test_{name}", value)
+
+    # imported here so the API (Docker image) does not need matplotlib
+    from matplotlib.figure import Figure  # draws to a file, no window needed
 
     with tempfile.TemporaryDirectory() as tmp:
         fig = Figure(figsize=(5, 4))

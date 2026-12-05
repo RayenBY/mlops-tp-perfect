@@ -160,6 +160,45 @@ python pipeline_prefect.py --flow train --max-depth 4 --n-estimators 500
 python pipeline_prefect.py --flow evaluate
 ```
 
+## Docker – Atelier 6
+
+The API image contains only what it needs to serve predictions (`requirements-docker.txt`,
+`.dockerignore`): the code, and the **latest model registered in MLflow**, exported to
+`mlflow_model/` by `python main.py export`. In the container the API loads it with
+`mlflow.sklearn.load_model` (`MODEL_URI=/app/mlflow_model`).
+
+```bash
+python main.py export                                   # MLflow model -> mlflow_model/
+docker build -t rayen_benyahia_<classe>_mlops .
+docker images
+docker run -d -p 8000:8000 --name readmission-api rayen_benyahia_<classe>_mlops
+# http://127.0.0.1:8000/docs (Swagger)  -  http://127.0.0.1:8000/ui (web form)
+
+docker login
+docker tag rayen_benyahia_<classe>_mlops <dockerhub_user>/rayen_benyahia_<classe>_mlops:latest
+docker push <dockerhub_user>/rayen_benyahia_<classe>_mlops:latest
+```
+
+Automated with Prefect:
+
+| Flow | Tasks |
+|------|-------|
+| `docker` | export-mlflow-model → docker-build → docker-run → test-api-container |
+| `cd` | same as `docker` + docker-push (Docker Hub) |
+| `mlflow-docker` | builds `Dockerfile.mlflow` (MLflow server) and runs it with a volume |
+
+```bash
+export DOCKER_IMAGE=rayen_benyahia_<classe>_mlops
+python pipeline_prefect.py --flow cd --dockerhub-user <dockerhub_user>
+```
+
+MLflow server in Docker (metrics and models stored in the `mlflow-data` volume):
+
+```bash
+python pipeline_prefect.py --flow mlflow-docker
+MLFLOW_TRACKING_URI=http://127.0.0.1:5000 python main.py train   # logs into the container
+```
+
 ## Tests
 
 ```bash

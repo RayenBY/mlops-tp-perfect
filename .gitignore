@@ -11,3 +11,4 @@ models/
 mlruns/
 mlartifacts/
 mlflow.db
+mlflow_model/

@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prédiction de réadmission</title>
+<style>
+  :root { --bg:#f5f7fb; --card:#fff; --text:#1f2937; --muted:#6b7280; --accent:#2563eb;
+          --ok:#15803d; --ko:#b91c1c; --border:#d1d5db; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui, -apple-system, "Segoe UI", sans-serif;
+         background:var(--bg); color:var(--text); }
+  main { max-width:960px; margin:32px auto; padding:0 16px; }
+  h1 { font-size:1.6rem; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 24px; }
+  form { background:var(--card); border-radius:12px; padding:24px;
+         box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  fieldset { border:none; padding:0; margin:0 0 20px; display:grid;
+             grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:14px; }
+  legend { font-weight:600; margin-bottom:10px; color:var(--accent); }
+  label { display:flex; flex-direction:column; font-size:.85rem; color:var(--muted); gap:4px; }
+  input, select { font:inherit; color:var(--text); padding:8px 10px; border:1px solid var(--border);
+                  border-radius:8px; background:#fff; }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  button { font:inherit; font-weight:600; background:var(--accent); color:#fff; border:none;
+           border-radius:8px; padding:12px 24px; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  #result { margin-top:20px; padding:20px; border-radius:12px; background:var(--card);
+            box-shadow:0 1px 3px rgba(0,0,0,.08); display:none; }
+  #result .label { font-size:1.4rem; font-weight:700; }
+  .bar { height:12px; background:#e5e7eb; border-radius:6px; overflow:hidden; margin-top:10px; }
+  .bar div { height:100%; background:var(--accent); width:0; transition:width .4s; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Prédiction de réadmission d'un patient diabétique</h1>
+  <p class="sub">Remplissez les informations du patient puis cliquez sur <b>Prédire</b>.
+     API : <a href="/docs">/docs</a></p>
+
+  <form id="form">
+    <fieldset>
+      <legend>Patient</legend>
+      <label>Âge <input name="age_num" type="number" min="0" max="100" value="75"></label>
+      <label>Origine
+        <select name="race">
+          <option>Caucasian</option><option>AfricanAmerican</option><option>Hispanic</option>
+          <option>Asian</option><option>Other</option><option>Unknown</option>
+        </select></label>
+      <label>Assurance (payer_code) <input name="payer_code" value="Unknown"></label>
+      <label>Spécialité du médecin <input name="medical_specialty" value="Cardiology"></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Séjour</legend>
+      <label>Type d'admission (id) <input name="admission_type_id" type="number" min="1" value="1"></label>
+      <label>Source d'admission (id) <input name="admission_source_id" type="number" min="1" value="7"></label>
+      <label>Sortie (discharge id) <input name="discharge_disposition_id" type="number" min="1" value="2"></label>
+      <label>Jours à l'hôpital <input name="time_in_hospital" type="number" min="0" value="1"></label>
+      <label>Analyses de labo <input name="num_lab_procedures" type="number" min="0" value="28"></label>
+      <label>Procédures <input name="num_procedures" type="number" min="0" value="0"></label>
+      <label>Médicaments <input name="num_medications" type="number" min="0" value="15"></label>
+      <label>Nombre de diagnostics <input name="number_diagnoses" type="number" min="0" value="4"></label>
+      <label>Diagnostic 3
+        <select name="diag_3">
+          <option>Circulatory</option><option>Respiratory</option><option>Digestive</option>
+          <option selected>Diabetes</option><option>Injury</option><option>Musculoskeletal</option>
+          <option>Genitourinary</option><option>Neoplasms</option><option>Other</option>
+          <option>Unknown</option>
+        </select></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Historique et traitement</legend>
+      <label>Visites urgences (1 an) <input name="number_emergency" type="number" min="0" value="0"></label>
+      <label>Hospitalisations (1 an) <input name="number_inpatient" type="number" min="0" value="0"></label>
+      <label>Total des visites <input name="total_visites" type="number" min="0" value="0"></label>
+      <label>Insuline
+        <select name="insulin"><option>No</option><option>Steady</option><option>Up</option>
+          <option selected>Down</option></select></label>
+      <label>Traitement modifié
+        <select name="change"><option value="Ch">Oui</option><option value="No">Non</option></select></label>
+      <label>Médicament diabète
+        <select name="diabetesMed"><option>Yes</option><option>No</option></select></label>
+      <label>Médicaments changés <input name="nb_changements_med" type="number" min="0" value="1"></label>
+    </fieldset>
+
+    <button type="submit" id="btn">Prédire</button>
+  </form>
+
+  <div id="result">
+    <div class="label" id="label"></div>
+    <div id="proba"></div>
+    <div class="bar"><div id="bar"></div></div>
+  </div>
+</main>
+
+<script>
+const form = document.getElementById("form");
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("btn");
+  const box = document.getElementById("result");
+  const body = {};
+  for (const el of form.elements) {
+    if (!el.name) continue;
+    body[el.name] = el.type === "number" ? Number(el.value) : el.value;
+  }
+  btn.disabled = true;
+  try {
+    const res = await fetch("/predict", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    box.style.display = "block";
+    if (!res.ok) {
+      document.getElementById("label").textContent = "Erreur " + res.status;
+      document.getElementById("label").style.color = "var(--ko)";
+      document.getElementById("proba").textContent = JSON.stringify(data.detail);
+      document.getElementById("bar").style.width = "0";
+      return;
+    }
+    const pct = (data.proba_readmis * 100).toFixed(1);
+    const lab = document.getElementById("label");
+    lab.textContent = data.prediction === 1 ? "Readmis" : "Non readmis";
+    lab.style.color = data.prediction === 1 ? "var(--ko)" : "var(--ok)";
+    document.getElementById("proba").textContent = "Probabilité de réadmission : " + pct + " %";
+    document.getElementById("bar").style.width = pct + "%";
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

@@ -13,6 +13,7 @@ Usage (inside the venv), in this order:
     python main.py evaluate          # load_model() + evaluate_model() on the test set
     python main.py predict           # load_model() + predict() on test patients
     python main.py all               # every step above, in order
+    python main.py export            # copy the last MLflow model to mlflow_model/ (for Docker)
 
 Options:
     --data       path to diabetic_data.csv     (default: data/diabetic_data.csv)
@@ -27,12 +28,14 @@ adds the test metrics to that same run. See them with:
 
 import argparse
 import os
+import shutil
 from datetime import datetime
 
 import joblib
 import mlflow
 
 from model_pipeline import (
+    REGISTERED_MODEL_NAME,
     evaluate_model,
     load_model,
     predict,
@@ -48,6 +51,7 @@ FEATURES_PATH = "artifacts/selected_features.joblib"
 TRAINED_PATH = "artifacts/trained_model.joblib"  # model kept between 'train' and 'save'
 PREDICTIONS_PATH = "artifacts/predictions.csv"
 RUN_ID_PATH = "artifacts/mlflow_run_id.txt"  # MLflow run of the last training
+EXPORT_DIR = "mlflow_model"  # MLflow model copied into the Docker image
 
 
 def _load_artifact(path, step):
@@ -154,6 +158,24 @@ def run_predict(args):
     print(f"[main] Predictions saved to {PREDICTIONS_PATH}")
 
 
+def run_export(args):
+    """Step 8: copy the latest version of the registered MLflow model to mlflow_model/,
+    so the Docker image can be built with it."""
+    setup_mlflow()
+    client = mlflow.MlflowClient()
+    versions = client.search_model_versions(f"name='{REGISTERED_MODEL_NAME}'")
+    if not versions:
+        raise SystemExit(
+            "[main] No model in the MLflow registry. Run 'python main.py train' first."
+        )
+    latest = max(versions, key=lambda v: int(v.version))
+    uri = f"models:/{REGISTERED_MODEL_NAME}/{latest.version}"
+
+    shutil.rmtree(EXPORT_DIR, ignore_errors=True)
+    mlflow.artifacts.download_artifacts(artifact_uri=uri, dst_path=EXPORT_DIR)
+    print(f"[main] {uri} (run {latest.run_id}) exported to {EXPORT_DIR}/")
+
+
 STEPS = {
     "prepare": [run_prepare],
     "select": [run_select],
@@ -163,6 +185,7 @@ STEPS = {
     "evaluate": [run_evaluate],
     "predict": [run_predict],
     "all": [run_prepare, run_select, run_train, run_save, run_evaluate, run_predict],
+    "export": [run_export],
 }
 
 

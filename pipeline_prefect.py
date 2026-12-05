@@ -15,6 +15,9 @@ Usage (inside the venv, from the project folder):
     python pipeline_prefect.py --flow api          # start the FastAPI app (Ctrl+C to stop)
     python pipeline_prefect.py --flow mlflow       # start the MLflow UI (Ctrl+C to stop)
     python pipeline_prefect.py --flow train --max-depth 4 --n-estimators 500  # other params
+    python pipeline_prefect.py --flow docker       # build the API image + run + test it
+    python pipeline_prefect.py --flow cd --dockerhub-user <user>  # + push to Docker Hub
+    python pipeline_prefect.py --flow mlflow-docker  # MLflow server image + container
     python pipeline_prefect.py --flow clean        # remove generated files
     python pipeline_prefect.py --flow train --optimize   # train with hyperparameter tuning
 """
@@ -22,12 +25,14 @@ Usage (inside the venv, from the project folder):
 import argparse
 import os
 import shutil
+import time
 
 # subprocess only runs fixed commands built in this file (no shell, no user input)
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
+import httpx
 from prefect import flow, get_run_logger, task
 
 ROOT = Path(__file__).resolve().parent
@@ -48,10 +53,17 @@ API_PORT = os.environ.get("API_PORT", "8000")
 MLFLOW_BACKEND = f"sqlite:///{ROOT / 'mlflow.db'}"
 MLFLOW_PORT = os.environ.get("MLFLOW_PORT", "5000")
 
+# Docker (Atelier 6): image name = prénom_nom_classe_mlops
+DOCKER_IMAGE = os.environ.get("DOCKER_IMAGE", "rayen_benyahia_classe_mlops")
+DOCKER_MLFLOW_IMAGE = DOCKER_IMAGE.replace("_mlops", "_mlflow")
+DOCKERHUB_USER = os.environ.get("DOCKERHUB_USER", "")
+API_CONTAINER = "readmission-api"
+MLFLOW_CONTAINER = "mlflow-server"
 
-def _run(cmd):
+
+def _run(cmd, check=True):
     """Run a command in the project folder, send its output to the Prefect logs,
-    and fail the task if the command fails."""
+    and fail the task if the command fails (unless check=False)."""
     logger = get_run_logger()
     logger.info("$ %s", " ".join(cmd))
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
@@ -69,7 +81,7 @@ def _run(cmd):
         for line in proc.stdout:
             logger.info(line.rstrip())
         returncode = proc.wait()
-    if returncode != 0:
+    if check and returncode != 0:
         raise RuntimeError(f"Command failed (exit code {returncode}): {' '.join(cmd)}")
 
 
@@ -217,6 +229,71 @@ def start_mlflow_ui():
 
 
 # ----------------------------------------------------------------------------
+# Tasks: Docker (Atelier 6)
+# ----------------------------------------------------------------------------
+@task(name="export-mlflow-model")
+def export_mlflow_model():
+    """Copy the latest registered MLflow model to mlflow_model/ (goes into the image)."""
+    _main("export")
+
+
+@task(name="docker-build")
+def docker_build(image: str, dockerfile: str = "Dockerfile"):
+    """Build the Docker image."""
+    _run(["docker", "build", "-f", dockerfile, "-t", image, "."])
+    _run(["docker", "images", image])
+
+
+@task(name="docker-run")
+def docker_run(image: str, container: str, port: str, inner_port: str, volume: str = ""):
+    """(Re)start a container from the image, in the background."""
+    _run(["docker", "rm", "-f", container], check=False)  # remove the old one, if any
+    cmd = ["docker", "run", "-d", "--name", container, "-p", f"{port}:{inner_port}"]
+    if volume:
+        cmd += ["-v", volume]
+    _run([*cmd, image])
+    get_run_logger().info("Container '%s' running on http://127.0.0.1:%s", container, port)
+
+
+@task(name="test-api-container", retries=1)
+def test_api_container():
+    """Wait for the API in the container, then send it one prediction."""
+    logger = get_run_logger()
+    base = f"http://127.0.0.1:{API_PORT}"
+    for _ in range(30):
+        try:
+            status = httpx.get(f"{base}/", timeout=2).json()
+            if status.get("model_loaded"):
+                break
+        except httpx.HTTPError:
+            pass
+        time.sleep(1)
+    else:
+        raise RuntimeError(f"The API in the container did not start: {base}")
+    logger.info("GET / -> %s", status)
+
+    from app import Patient  # the same example as in the Swagger page
+
+    example = Patient.model_config["json_schema_extra"]["examples"][0]
+    response = httpx.post(f"{base}/predict", json=example, timeout=10)
+    response.raise_for_status()
+    logger.info("POST /predict -> %s", response.json())
+
+
+@task(name="docker-push")
+def docker_push(image: str, user: str):
+    """Tag the image with the Docker Hub account and push it (needs 'docker login')."""
+    logger = get_run_logger()
+    if not user:
+        logger.warning("No Docker Hub user (--dockerhub-user or DOCKERHUB_USER): push skipped.")
+        return
+    remote = f"{user}/{image}:latest"
+    _run(["docker", "tag", image, remote])
+    _run(["docker", "push", remote])
+    logger.info("Pushed: https://hub.docker.com/r/%s/%s", user, image)
+
+
+# ----------------------------------------------------------------------------
 # Flows
 # ----------------------------------------------------------------------------
 @flow(name="install", log_prints=True)
@@ -297,6 +374,33 @@ def flow_mlflow():
     start_mlflow_ui()
 
 
+@flow(name="docker", log_prints=True)
+def flow_docker():
+    """Build the API image with the MLflow model and run it locally."""
+    export_mlflow_model()
+    docker_build(DOCKER_IMAGE)
+    docker_run(DOCKER_IMAGE, API_CONTAINER, API_PORT, "8000")
+    test_api_container()
+
+
+@flow(name="cd", log_prints=True)
+def flow_cd(dockerhub_user: str = DOCKERHUB_USER):
+    """Continuous deployment: build the image, test it in a container, push it to Docker Hub."""
+    export_mlflow_model()
+    docker_build(DOCKER_IMAGE)
+    docker_run(DOCKER_IMAGE, API_CONTAINER, API_PORT, "8000")
+    test_api_container()
+    docker_push(DOCKER_IMAGE, dockerhub_user)
+
+
+@flow(name="mlflow-docker", log_prints=True)
+def flow_mlflow_docker(dockerhub_user: str = DOCKERHUB_USER):
+    """Build and run the MLflow server image (metrics + models kept in a Docker volume)."""
+    docker_build(DOCKER_MLFLOW_IMAGE, "Dockerfile.mlflow")
+    docker_run(DOCKER_MLFLOW_IMAGE, MLFLOW_CONTAINER, MLFLOW_PORT, "5000", "mlflow-data:/mlflow")
+    docker_push(DOCKER_MLFLOW_IMAGE, dockerhub_user)
+
+
 @flow(name="clean", log_prints=True)
 def flow_clean():
     """Remove generated files (the saved model in models/ is kept)."""
@@ -318,6 +422,9 @@ FLOWS = {
     "all": flow_all,
     "api": flow_api,
     "mlflow": flow_mlflow,
+    "docker": flow_docker,
+    "cd": flow_cd,
+    "mlflow-docker": flow_mlflow_docker,
     "clean": flow_clean,
 }
 
@@ -332,9 +439,14 @@ def main():
     parser.add_argument("--n-estimators", type=int, help="number of trees")
     parser.add_argument("--max-depth", type=int, help="depth of each tree")
     parser.add_argument("--learning-rate", type=float, help="learning rate")
+    parser.add_argument(
+        "--dockerhub-user", default=DOCKERHUB_USER, help="Docker Hub account (cd flow)"
+    )
     args = parser.parse_args()
 
-    if args.flow in ("train", "entrainement", "all"):
+    if args.flow in ("cd", "mlflow-docker"):
+        FLOWS[args.flow](dockerhub_user=args.dockerhub_user)
+    elif args.flow in ("train", "entrainement", "all"):
         FLOWS[args.flow](
             optimize=args.optimize,
             n_estimators=args.n_estimators,

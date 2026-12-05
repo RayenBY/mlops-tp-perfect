@@ -1,0 +1,22 @@
+# MLflow tracking server image: stores the metrics (SQLite) and the models (artifacts)
+# in /mlflow, which should be a Docker volume so nothing is lost when the container stops.
+#
+#     docker build -f Dockerfile.mlflow -t rayen_benyahia_<classe>_mlflow .
+#     docker run -d -p 5000:5000 -v mlflow-data:/mlflow --name mlflow-server rayen_benyahia_<classe>_mlflow
+#     MLFLOW_TRACKING_URI=http://127.0.0.1:5000 python main.py train   # logs into the container
+
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+RUN pip install mlflow==3.18.0
+
+WORKDIR /mlflow
+VOLUME /mlflow
+EXPOSE 5000
+
+# --serve-artifacts: clients send the models to the server, which stores them in /mlflow/artifacts
+CMD ["mlflow", "server", \
+     "--backend-store-uri", "sqlite:////mlflow/mlflow.db", \
+     "--artifacts-destination", "/mlflow/artifacts", \
+     "--serve-artifacts", \
+     "--host", "0.0.0.0", "--port", "5000"]
