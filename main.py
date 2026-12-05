@@ -18,12 +18,19 @@ Options:
     --data       path to diabetic_data.csv     (default: data/diabetic_data.csv)
     --model      path of the saved model       (default: models/modele_readmission_25.pkl)
     --n-samples  number of test patients to predict (default: 10)
+    --n-estimators, --max-depth, --learning-rate   XGBoost hyperparameters for 'train'
+
+MLflow: 'train' opens a new MLflow run (hyperparameters + model), and 'evaluate'
+adds the test metrics to that same run. See them with:
+    mlflow ui --backend-store-uri sqlite:///mlflow.db --host 0.0.0.0 --port 5000
 """
 
 import argparse
 import os
+from datetime import datetime
 
 import joblib
+import mlflow
 
 from model_pipeline import (
     evaluate_model,
@@ -32,6 +39,7 @@ from model_pipeline import (
     prepare_data,
     save_model,
     select_features,
+    setup_mlflow,
     train_model,
 )
 
@@ -39,6 +47,7 @@ PREPARED_PATH = "artifacts/prepared_data.joblib"
 FEATURES_PATH = "artifacts/selected_features.joblib"
 TRAINED_PATH = "artifacts/trained_model.joblib"  # model kept between 'train' and 'save'
 PREDICTIONS_PATH = "artifacts/predictions.csv"
+RUN_ID_PATH = "artifacts/mlflow_run_id.txt"  # MLflow run of the last training
 
 
 def _load_artifact(path, step):
@@ -71,13 +80,27 @@ def run_train(args):
     """Step 3: train the model (kept in artifacts/ until the 'save' step)."""
     data = _load_artifact(PREPARED_PATH, "prepare")
     features_sel = _load_artifact(FEATURES_PATH, "select")
-    pipeline, columns = train_model(
-        data["X_train"],
-        data["y_train"],
-        features_sel,
-        groups_train=data["groups_train"],
-        optimize=args.optimize,
-    )
+    xgb_params = {
+        "n_estimators": args.n_estimators,
+        "max_depth": args.max_depth,
+        "learning_rate": args.learning_rate,
+    }
+
+    setup_mlflow()
+    run_name = f"xgboost-{datetime.now():%Y%m%d-%H%M%S}"
+    with mlflow.start_run(run_name=run_name) as run:
+        pipeline, columns = train_model(
+            data["X_train"],
+            data["y_train"],
+            features_sel,
+            groups_train=data["groups_train"],
+            optimize=args.optimize,
+            xgb_params=xgb_params,
+        )
+    with open(RUN_ID_PATH, "w") as f:
+        f.write(run.info.run_id)
+    print(f"[main] MLflow run '{run_name}' ({run.info.run_id})")
+
     joblib.dump((pipeline, columns), TRAINED_PATH)
     print(f"[main] Trained model kept in {TRAINED_PATH} (run 'python main.py save' next)")
 
@@ -96,10 +119,27 @@ def run_load(args):
 
 
 def run_evaluate(args):
-    """Step 6: load the saved model and evaluate it on the test set."""
+    """Step 6: load the saved model and evaluate it on the test set.
+
+    The metrics go into the MLflow run of the last training, or into a new
+    'evaluate' run if there is none.
+    """
     data = _load_artifact(PREPARED_PATH, "prepare")
     pipeline, columns = load_model(args.model)
-    evaluate_model(pipeline, columns, data["X_test"], data["y_test"])
+
+    setup_mlflow()
+    run_id = None
+    if os.path.exists(RUN_ID_PATH):
+        with open(RUN_ID_PATH) as f:
+            run_id = f.read().strip() or None
+    if run_id:
+        try:
+            mlflow.get_run(run_id)
+        except mlflow.exceptions.MlflowException:
+            run_id = None  # run deleted or from another database: start a new one
+    with mlflow.start_run(run_id=run_id, run_name=None if run_id else "evaluate") as run:
+        evaluate_model(pipeline, columns, data["X_test"], data["y_test"])
+    print(f"[main] Metrics logged to MLflow run {run.info.run_id}")
 
 
 def run_predict(args):
@@ -145,6 +185,9 @@ def main():
     parser.add_argument(
         "--n-samples", type=int, default=10, help="number of test patients to predict"
     )
+    parser.add_argument("--n-estimators", type=int, help="XGBoost: number of trees")
+    parser.add_argument("--max-depth", type=int, help="XGBoost: depth of each tree")
+    parser.add_argument("--learning-rate", type=float, help="XGBoost: learning rate")
     args = parser.parse_args()
 
     for step in STEPS[args.step]:

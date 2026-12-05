@@ -9,3 +9,5 @@ venv/
 artifacts/
 models/
 mlruns/
+mlartifacts/
+mlflow.db

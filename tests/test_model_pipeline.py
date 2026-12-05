@@ -2,13 +2,21 @@
 
 import os
 
+import mlflow
 import numpy as np
 import pandas as pd
 import pytest
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
-from model_pipeline import _diagnosis_group, load_model, predict, prepare_data, save_model
+from model_pipeline import (
+    _diagnosis_group,
+    evaluate_model,
+    load_model,
+    predict,
+    prepare_data,
+    save_model,
+)
 
 DATA_PATH = "data/diabetic_data.csv"
 
@@ -89,3 +97,21 @@ def test_predict_missing_column(tiny_model):
     pipeline, columns, X = tiny_model
     with pytest.raises(ValueError):
         predict(pipeline, columns, X.drop(columns=["b"]))
+
+
+def test_evaluate_logs_to_mlflow(tmp_path, tiny_model):
+    pipeline, columns, X = tiny_model
+    y = np.array([0, 0, 0, 1, 1, 1])
+    # Separate MLflow database in a temp folder, so the test never touches mlflow.db
+    mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'test.db'}")
+    exp_id = mlflow.create_experiment("test", artifact_location=(tmp_path / "art").as_uri())
+
+    with mlflow.start_run(experiment_id=exp_id) as run:
+        evaluate_model(pipeline, columns, X, y)
+
+    logged = mlflow.get_run(run.info.run_id).data.metrics
+    for name in ("accuracy", "precision", "recall", "f1", "roc_auc"):
+        assert f"test_{name}" in logged
+    client = mlflow.MlflowClient()
+    artifacts = [a.path for a in client.list_artifacts(run.info.run_id, "evaluation")]
+    assert "evaluation/confusion_matrix.png" in artifacts

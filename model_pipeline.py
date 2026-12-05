@@ -13,19 +13,30 @@ Pipeline steps:
     evaluate_model()  -> metrics on the test set
     save_model()      -> save the trained pipeline with joblib
     load_model()      -> load a saved pipeline
+
+MLflow (Atelier 5): call setup_mlflow() and open a run (mlflow.start_run()) before
+train_model() / evaluate_model(); they then log their parameters, metrics, artifacts
+and the model into that run. Without an active run they log nothing.
 """
 
 import os
+import tempfile
 import time
 import warnings
+from pathlib import Path
 
 import joblib
+import mlflow
+import mlflow.sklearn
 import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure  # draws to a file, no window needed
+from mlflow.models import infer_signature
 from sklearn.compose import ColumnTransformer
 from sklearn.feature_selection import SelectKBest, f_classif
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
+    ConfusionMatrixDisplay,
     accuracy_score,
     classification_report,
     confusion_matrix,
@@ -44,6 +55,28 @@ from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardSc
 from xgboost import XGBClassifier
 
 warnings.filterwarnings("ignore")
+
+# ----------------------------------------------------------------------------
+# MLflow configuration
+# ----------------------------------------------------------------------------
+PROJECT_DIR = Path(__file__).resolve().parent
+# SQLite backend (Atelier 5, Etape 03): runs, params and metrics in mlflow.db
+MLFLOW_TRACKING_URI = os.environ.get(
+    "MLFLOW_TRACKING_URI", f"sqlite:///{PROJECT_DIR / 'mlflow.db'}"
+)
+MLFLOW_EXPERIMENT = os.environ.get("MLFLOW_EXPERIMENT", "readmission-diabete")
+MLFLOW_ARTIFACTS_DIR = PROJECT_DIR / "mlartifacts"  # models, plots, reports
+REGISTERED_MODEL_NAME = "readmission-xgboost"  # name in the MLflow Model Registry
+
+
+def setup_mlflow():
+    """Point MLflow at the project's SQLite database and select the experiment."""
+    mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+    if mlflow.get_experiment_by_name(MLFLOW_EXPERIMENT) is None:
+        mlflow.create_experiment(MLFLOW_EXPERIMENT, artifact_location=MLFLOW_ARTIFACTS_DIR.as_uri())
+    mlflow.set_experiment(MLFLOW_EXPERIMENT)
+    print(f"[mlflow] Tracking URI: {MLFLOW_TRACKING_URI} | experiment: {MLFLOW_EXPERIMENT}")
+
 
 RANDOM_STATE = 42
 TARGET = "readmis"
@@ -127,18 +160,19 @@ def _build_preprocessor(num_features, cat_features):
     )
 
 
-def _default_xgb():
-    """XGBoost with the notebook's starting settings."""
-    return XGBClassifier(
-        n_estimators=300,
-        max_depth=5,
-        learning_rate=0.05,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        eval_metric="logloss",
-        random_state=RANDOM_STATE,
-        n_jobs=-1,
-    )
+XGB_DEFAULT_PARAMS = {
+    "n_estimators": 300,
+    "max_depth": 5,
+    "learning_rate": 0.05,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+}
+
+
+def _default_xgb(**overrides):
+    """XGBoost with the notebook's starting settings (any of them can be overridden)."""
+    params = {**XGB_DEFAULT_PARAMS, **overrides}
+    return XGBClassifier(**params, eval_metric="logloss", random_state=RANDOM_STATE, n_jobs=-1)
 
 
 def _select_columns(X, indices):
@@ -304,10 +338,21 @@ def select_features(
 # ----------------------------------------------------------------------------
 # 3. Training
 # ----------------------------------------------------------------------------
-def train_model(X_train, y_train, features_sel, groups_train=None, optimize=False, n_iter=30):
+def train_model(
+    X_train,
+    y_train,
+    features_sel,
+    groups_train=None,
+    optimize=False,
+    n_iter=30,
+    xgb_params=None,
+):
     """
     Train an XGBoost model on the selected variables and wrap it in a Pipeline
     that takes the ORIGINAL (raw) columns as input (notebook parts 6, 7.3, 7.7).
+
+    If an MLflow run is active, logs the hyperparameters, the training time and the
+    model (mlflow.sklearn.log_model, also registered in the Model Registry).
 
     Args:
         X_train, y_train: training data (raw columns, from prepare_data)
@@ -315,10 +360,12 @@ def train_model(X_train, y_train, features_sel, groups_train=None, optimize=Fals
         groups_train: patient ids, needed only when optimize=True
         optimize: tune hyperparameters with RandomizedSearchCV (slow: ~10 min)
         n_iter: number of combinations tested when optimize=True
+        xgb_params: dict overriding XGB_DEFAULT_PARAMS (e.g. {"max_depth": 4})
 
     Returns:
         (pipeline, columns): the fitted Pipeline and the list of raw columns it needs
     """
+    xgb_params = {k: v for k, v in (xgb_params or {}).items() if v is not None}
     num_features = X_train.select_dtypes(include=np.number).columns.tolist()
     cat_features = X_train.select_dtypes(exclude=np.number).columns.tolist()
 
@@ -339,7 +386,8 @@ def train_model(X_train, y_train, features_sel, groups_train=None, optimize=Fals
     out_names = list(preprocessor.get_feature_names_out())
     indices = [out_names.index(f) for f in features_sel]
 
-    model = _default_xgb()
+    model = _default_xgb(**xgb_params)
+    cv_best_auc = None
 
     if optimize:
         if groups_train is None:
@@ -367,6 +415,7 @@ def train_model(X_train, y_train, features_sel, groups_train=None, optimize=Fals
         )
         print(f"[train] Best params: {search.best_params_}")
         model = search.best_estimator_  # refitted below inside the Pipeline
+        cv_best_auc = search.best_score_
 
     pipeline = Pipeline(
         [
@@ -378,11 +427,49 @@ def train_model(X_train, y_train, features_sel, groups_train=None, optimize=Fals
 
     start = time.time()
     pipeline.fit(X_train[columns], y_train)
+    train_time = time.time() - start
     print(
-        f"[train] Model trained in {time.time() - start:.1f}s on {len(features_sel)} variables "
+        f"[train] Model trained in {train_time:.1f}s on {len(features_sel)} variables "
         f"({len(columns)} raw columns)"
     )
+
+    if mlflow.active_run():
+        _log_training_to_mlflow(
+            pipeline, columns, X_train, features_sel, optimize, train_time, cv_best_auc
+        )
     return pipeline, columns
+
+
+def _log_training_to_mlflow(
+    pipeline, columns, X_train, features_sel, optimize, train_time, cv_best_auc
+):
+    """Log the hyperparameters, training info and the model to the active MLflow run."""
+    xgb = pipeline.named_steps["modele"]
+    for name in XGB_DEFAULT_PARAMS:
+        mlflow.log_param(name, xgb.get_params()[name])
+    mlflow.log_param("model_type", "XGBClassifier")
+    mlflow.log_param("optimize", optimize)
+    mlflow.log_param("n_selected_features", len(features_sel))
+    mlflow.log_param("n_raw_columns", len(columns))
+    mlflow.log_param("n_train_rows", len(X_train))
+
+    mlflow.log_metric("train_time_s", train_time)
+    if cv_best_auc is not None:
+        mlflow.log_metric("cv_best_roc_auc", cv_best_auc)
+
+    mlflow.log_text("\n".join(features_sel), "selected_features.txt")
+
+    sample = X_train[columns].head(100)
+    mlflow.sklearn.log_model(
+        pipeline,
+        name="model",
+        signature=infer_signature(sample, pipeline.predict(sample)),
+        input_example=sample.head(3),
+        registered_model_name=REGISTERED_MODEL_NAME,
+        # the default 'skops' format refuses XGBoost and our own column selector
+        serialization_format="cloudpickle",
+    )
+    print(f"[mlflow] Params and model logged (registered as '{REGISTERED_MODEL_NAME}')")
 
 
 # ----------------------------------------------------------------------------
@@ -391,6 +478,9 @@ def train_model(X_train, y_train, features_sel, groups_train=None, optimize=Fals
 def evaluate_model(pipeline, columns, X_test, y_test):
     """
     Evaluate the model on the test set (notebook part 7.4).
+
+    If an MLflow run is active, logs the metrics (as test_<name>), the confusion
+    matrix image and the classification report.
 
     Returns:
         dict of metrics: accuracy, precision, recall, f1, roc_auc
@@ -410,11 +500,39 @@ def evaluate_model(pipeline, columns, X_test, y_test):
     print("[evaluate] Test set results:")
     for name, value in metrics.items():
         print(f"    {name:<10}: {value:.4f}")
+    cm = confusion_matrix(y_test, y_pred)
+    report = classification_report(y_test, y_pred, target_names=["Non readmis", "Readmis"])
     print("\n[evaluate] Confusion matrix:")
-    print(confusion_matrix(y_test, y_pred))
+    print(cm)
     print("\n[evaluate] Classification report:")
-    print(classification_report(y_test, y_pred, target_names=["Non readmis", "Readmis"]))
+    print(report)
+
+    if mlflow.active_run():
+        _log_evaluation_to_mlflow(metrics, cm, report)
     return metrics
+
+
+def _log_evaluation_to_mlflow(metrics, cm, report):
+    """Log the test metrics, confusion matrix image and report to the active MLflow run."""
+    for name, value in metrics.items():
+        mlflow.log_metric(f"test_{name}", value)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        fig = Figure(figsize=(5, 4))
+        ax = fig.subplots()
+        ConfusionMatrixDisplay(cm, display_labels=["Non readmis", "Readmis"]).plot(
+            ax=ax, cmap="Blues", colorbar=False
+        )
+        ax.set_title("Confusion matrix (test set)")
+        fig.tight_layout()
+        image = Path(tmp) / "confusion_matrix.png"
+        fig.savefig(image, dpi=120)
+        mlflow.log_artifact(str(image), "evaluation")
+
+        report_file = Path(tmp) / "classification_report.txt"
+        report_file.write_text(report, encoding="utf-8")
+        mlflow.log_artifact(str(report_file), "evaluation")
+    print("[mlflow] Test metrics, confusion matrix and report logged")
 
 
 # ----------------------------------------------------------------------------

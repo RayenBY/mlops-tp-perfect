@@ -138,6 +138,28 @@ Response:
 Errors: `422` if a field is missing or invalid, `503` if no model is loaded,
 `500` if the prediction fails.
 
+## Experiment tracking with MLflow – Atelier 5
+
+Every `python main.py train` opens a new **MLflow run** in the experiment
+`readmission-diabete` (SQLite backend: `mlflow.db`):
+
+- **parameters** (`mlflow.log_param`): n_estimators, max_depth, learning_rate, subsample, ...
+- **metrics** (`mlflow.log_metric`): train time, then `test_accuracy`, `test_precision`,
+  `test_recall`, `test_f1`, `test_roc_auc` added by `python main.py evaluate`
+- **model** (`mlflow.sklearn.log_model`): registered as `readmission-xgboost` (a new version per run)
+- **artifacts** (`mlflow.log_artifact`): confusion matrix, classification report, selected features
+
+```bash
+# launch the MLflow UI (http://127.0.0.1:5000)
+mlflow ui --backend-store-uri sqlite:///mlflow.db --host 0.0.0.0 --port 5000 &
+# or the automated command, through Prefect:
+python pipeline_prefect.py --flow mlflow
+
+# compare runs: train again with other hyperparameters
+python pipeline_prefect.py --flow train --max-depth 4 --n-estimators 500
+python pipeline_prefect.py --flow evaluate
+```
+
 ## Tests
 
 ```bash

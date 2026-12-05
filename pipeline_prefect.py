@@ -13,6 +13,8 @@ Usage (inside the venv, from the project folder):
     python pipeline_prefect.py --flow evaluate     # load the model + evaluate it
     python pipeline_prefect.py --flow predict      # load the model + predict
     python pipeline_prefect.py --flow api          # start the FastAPI app (Ctrl+C to stop)
+    python pipeline_prefect.py --flow mlflow       # start the MLflow UI (Ctrl+C to stop)
+    python pipeline_prefect.py --flow train --max-depth 4 --n-estimators 500  # other params
     python pipeline_prefect.py --flow clean        # remove generated files
     python pipeline_prefect.py --flow train --optimize   # train with hyperparameter tuning
 """
@@ -41,6 +43,10 @@ TESTS_DIR = "tests"
 # from Windows and from other machines, as asked in the atelier
 API_HOST = os.environ.get("API_HOST", "0.0.0.0")  # nosec B104
 API_PORT = os.environ.get("API_PORT", "8000")
+
+# MLflow UI: reads the runs that main.py logs into mlflow.db (SQLite backend)
+MLFLOW_BACKEND = f"sqlite:///{ROOT / 'mlflow.db'}"
+MLFLOW_PORT = os.environ.get("MLFLOW_PORT", "5000")
 
 
 def _run(cmd):
@@ -141,9 +147,22 @@ def select_features():
 
 
 @task(name="train-model")
-def train_model(optimize: bool = False):
-    """Train the XGBoost model."""
-    _main("train", *(["--optimize"] if optimize else []))
+def train_model(
+    optimize: bool = False,
+    n_estimators: int | None = None,
+    max_depth: int | None = None,
+    learning_rate: float | None = None,
+):
+    """Train the XGBoost model (logged as a new MLflow run)."""
+    args = ["--optimize"] if optimize else []
+    for flag, value in [
+        ("--n-estimators", n_estimators),
+        ("--max-depth", max_depth),
+        ("--learning-rate", learning_rate),
+    ]:
+        if value is not None:
+            args += [flag, str(value)]
+    _main("train", *args)
 
 
 @task(name="save-model")
@@ -177,6 +196,26 @@ def start_api():
     _run([PYTHON, "-m", "uvicorn", "app:app", "--host", API_HOST, "--port", API_PORT])
 
 
+@task(name="start-mlflow-ui")
+def start_mlflow_ui():
+    """Start the MLflow web interface (runs until Ctrl+C)."""
+    get_run_logger().info("MLflow UI: http://127.0.0.1:%s", MLFLOW_PORT)
+    _run(
+        [
+            PYTHON,
+            "-m",
+            "mlflow",
+            "ui",
+            "--backend-store-uri",
+            MLFLOW_BACKEND,
+            "--host",
+            API_HOST,
+            "--port",
+            MLFLOW_PORT,
+        ]
+    )
+
+
 # ----------------------------------------------------------------------------
 # Flows
 # ----------------------------------------------------------------------------
@@ -200,10 +239,15 @@ def flow_prepare():
 
 
 @flow(name="train", log_prints=True)
-def flow_train(optimize: bool = False):
+def flow_train(
+    optimize: bool = False,
+    n_estimators: int | None = None,
+    max_depth: int | None = None,
+    learning_rate: float | None = None,
+):
     prepare_data()
     select_features()
-    train_model(optimize)
+    train_model(optimize, n_estimators, max_depth, learning_rate)
     save_model()
 
 
@@ -219,7 +263,12 @@ def flow_predict(n_samples: int = 10):
 
 
 @flow(name="all", log_prints=True)
-def flow_all(optimize: bool = False):
+def flow_all(
+    optimize: bool = False,
+    n_estimators: int | None = None,
+    max_depth: int | None = None,
+    learning_rate: float | None = None,
+):
     fetch_project()
     install_dependencies()
     # code checks, right after the dependencies and before the data
@@ -230,7 +279,7 @@ def flow_all(optimize: bool = False):
     # data and model
     prepare_data()
     select_features()
-    train_model(optimize)
+    train_model(optimize, n_estimators, max_depth, learning_rate)
     save_model()
     load_model()
     evaluate_model()
@@ -241,6 +290,11 @@ def flow_all(optimize: bool = False):
 def flow_api():
     load_model()  # fail early if there is no trained model
     start_api()
+
+
+@flow(name="mlflow", log_prints=True)
+def flow_mlflow():
+    start_mlflow_ui()
 
 
 @flow(name="clean", log_prints=True)
@@ -263,6 +317,7 @@ FLOWS = {
     "predict": flow_predict,
     "all": flow_all,
     "api": flow_api,
+    "mlflow": flow_mlflow,
     "clean": flow_clean,
 }
 
@@ -273,10 +328,19 @@ def main():
     parser.add_argument(
         "--optimize", action="store_true", help="tune hyperparameters (train and all flows)"
     )
+    # XGBoost hyperparameters for the train and all flows (each one = a new MLflow run)
+    parser.add_argument("--n-estimators", type=int, help="number of trees")
+    parser.add_argument("--max-depth", type=int, help="depth of each tree")
+    parser.add_argument("--learning-rate", type=float, help="learning rate")
     args = parser.parse_args()
 
     if args.flow in ("train", "entrainement", "all"):
-        FLOWS[args.flow](optimize=args.optimize)
+        FLOWS[args.flow](
+            optimize=args.optimize,
+            n_estimators=args.n_estimators,
+            max_depth=args.max_depth,
+            learning_rate=args.learning_rate,
+        )
     else:
         FLOWS[args.flow]()
 
