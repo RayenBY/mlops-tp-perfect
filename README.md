@@ -249,3 +249,34 @@ XGBoost on 25 selected variables, test set (19,870 encounters):
 **Prefect UI – `api` flow runs**
 
 ![Prefect api runs](screenshots/7_prefect_ui_api_runs.png)
+
+### Atelier 6 – Docker
+
+Full report: [Atelier6_Docker_Rayen_BenYahia.pdf](Atelier6_Docker_Rayen_BenYahia.pdf) ·
+Image: [rayennby/rayen_benyahia_4das10_mlops](https://hub.docker.com/r/rayennby/rayen_benyahia_4das10_mlops)
+
+**`docker build` and `docker images`**
+
+![docker build](screenshots/13_docker_build.png)
+
+![docker images](screenshots/14_docker_images.png)
+
+**Container running, model loaded from MLflow**
+
+![docker logs](screenshots/16_docker_logs_model_loaded.png)
+
+**`POST /predict` on the container (Swagger) and the web form `/ui`**
+
+![Swagger](screenshots/17_container_swagger_predict.png)
+
+![Web UI](screenshots/18_container_web_ui.png)
+
+**`docker push` and the image on Docker Hub**
+
+![docker push](screenshots/21_docker_push.png)
+
+![Docker Hub](screenshots/22_dockerhub_repository.png)
+
+**Prefect `cd` flow: export, build, run, test, push**
+
+![Prefect cd tasks](screenshots/25_prefect_ui_cd_tasks.png)
