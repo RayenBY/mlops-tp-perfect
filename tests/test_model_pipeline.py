@@ -9,13 +9,16 @@ import pytest
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
+import model_pipeline
 from model_pipeline import (
     _diagnosis_group,
     evaluate_model,
     load_model,
+    mlflow_run_to_document,
     predict,
     prepare_data,
     save_model,
+    send_to_elasticsearch,
 )
 
 DATA_PATH = "data/diabetic_data.csv"
@@ -115,3 +118,26 @@ def test_evaluate_logs_to_mlflow(tmp_path, tiny_model):
     client = mlflow.MlflowClient()
     artifacts = [a.path for a in client.list_artifacts(run.info.run_id, "evaluation")]
     assert "evaluation/confusion_matrix.png" in artifacts
+
+
+def test_mlflow_run_to_document(tmp_path):
+    mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'test.db'}")
+    exp_id = mlflow.create_experiment("test", artifact_location=(tmp_path / "art").as_uri())
+    with mlflow.start_run(experiment_id=exp_id, run_name="r1") as run:
+        mlflow.log_param("max_depth", 5)
+        mlflow.log_metric("test_roc_auc", 0.68)
+
+    doc = mlflow_run_to_document(mlflow.get_run(run.info.run_id), "evaluate", "test")
+
+    assert doc["step"] == "evaluate"
+    assert doc["run_name"] == "r1"
+    assert doc["status"] == "FINISHED"
+    assert doc["param_max_depth"] == "5"
+    assert doc["metric_test_roc_auc"] == 0.68
+    assert doc["metrics"] == {"test_roc_auc": 0.68}
+
+
+def test_send_to_elasticsearch_when_down(monkeypatch):
+    # nothing listens on port 1: the pipeline must go on, without raising
+    monkeypatch.setattr(model_pipeline, "ES_URL", "http://127.0.0.1:1")
+    assert send_to_elasticsearch({"step": "train"}) is None

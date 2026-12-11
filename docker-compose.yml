@@ -1,0 +1,40 @@
+# Monitoring stack (Atelier 7): Elasticsearch stores the MLflow metrics sent by the
+# pipeline, Kibana shows them.
+#
+#     docker compose up -d        # start both containers
+#     docker compose ps           # check they are running (healthy)
+#     docker compose down         # stop them (the data stays in the es-data volume)
+#
+# Elasticsearch: http://localhost:9200     Kibana: http://localhost:5601
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node        # one node, no cluster
+      - xpack.security.enabled=false      # no login/TLS: local TP only
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g        # memory given to Elasticsearch
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -qv '\"status\":\"red\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:9.5.7
+    container_name: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200   # the two containers share a network
+    ports:
+      - "5601:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy        # start Kibana once Elasticsearch answers
+
+volumes:
+  es-data:

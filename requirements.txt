@@ -4,6 +4,7 @@ scikit-learn
 matplotlib
 jupyter
 mlflow
+elasticsearch
 fastapi
 uvicorn
 joblib

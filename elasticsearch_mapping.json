@@ -1,0 +1,38 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+  },
+  "mappings": {
+    "properties": {
+      "@timestamp": { "type": "date" },
+      "step": { "type": "keyword" },
+      "run_id": { "type": "keyword" },
+      "run_name": { "type": "keyword" },
+      "experiment_id": { "type": "keyword" },
+      "experiment_name": { "type": "keyword" },
+      "status": { "type": "keyword" },
+      "duration_seconds": { "type": "float" },
+      "metric_train_time_s": { "type": "float" },
+      "metric_cv_best_roc_auc": { "type": "float" },
+      "metric_test_accuracy": { "type": "float" },
+      "metric_test_precision": { "type": "float" },
+      "metric_test_recall": { "type": "float" },
+      "metric_test_f1": { "type": "float" },
+      "metric_test_roc_auc": { "type": "float" },
+      "metric_prediction": { "type": "float" },
+      "metric_mean_proba": { "type": "float" },
+      "metric_n_samples": { "type": "float" },
+      "metric_sample_accuracy": { "type": "float" },
+      "param_n_estimators": { "type": "keyword" },
+      "param_max_depth": { "type": "keyword" },
+      "param_learning_rate": { "type": "keyword" },
+      "param_subsample": { "type": "keyword" },
+      "param_colsample_bytree": { "type": "keyword" },
+      "param_optimize": { "type": "keyword" },
+      "param_n_selected_features": { "type": "keyword" },
+      "params": { "type": "object" },
+      "metrics": { "type": "object" }
+    }
+  }
+}

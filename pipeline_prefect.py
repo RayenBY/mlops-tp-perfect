@@ -18,6 +18,7 @@ Usage (inside the venv, from the project folder):
     python pipeline_prefect.py --flow docker       # build the API image + run + test it
     python pipeline_prefect.py --flow cd --dockerhub-user <user>  # + push to Docker Hub
     python pipeline_prefect.py --flow mlflow-docker  # MLflow server image + container
+    python pipeline_prefect.py --flow monitoring   # ELK up + train/evaluate/predict -> Kibana
     python pipeline_prefect.py --flow clean        # remove generated files
     python pipeline_prefect.py --flow train --optimize   # train with hyperparameter tuning
 """
@@ -58,6 +59,10 @@ DOCKER_IMAGE = os.environ.get("DOCKER_IMAGE", "rayen_benyahia_classe_mlops")
 DOCKER_MLFLOW_IMAGE = DOCKER_IMAGE.replace("_mlops", "_mlflow")
 DOCKERHUB_USER = os.environ.get("DOCKERHUB_USER", "")
 API_CONTAINER = "readmission-api"
+
+# Monitoring (Atelier 7): where main.py sends the MLflow metrics
+ES_URL = os.environ.get("ELASTICSEARCH_URL", "http://localhost:9200")
+ES_INDEX = os.environ.get("ELASTICSEARCH_INDEX", "mlflow-metrics")
 MLFLOW_CONTAINER = "mlflow-server"
 
 
@@ -294,6 +299,29 @@ def docker_push(image: str, user: str):
 
 
 # ----------------------------------------------------------------------------
+# Tasks: monitoring with Elasticsearch + Kibana (Atelier 7)
+# ----------------------------------------------------------------------------
+@task(name="start-monitoring-stack")
+def start_monitoring_stack():
+    """Start Elasticsearch and Kibana (docker-compose.yml) and wait until they are healthy."""
+    _run(["docker", "compose", "up", "-d", "--wait"])
+    get_run_logger().info("Elasticsearch: %s   Kibana: http://127.0.0.1:5601", ES_URL)
+
+
+@task(name="check-elasticsearch")
+def check_elasticsearch():
+    """Count the documents the pipeline sent to Elasticsearch, by step."""
+    logger = get_run_logger()
+    query = {"size": 0, "aggs": {"steps": {"terms": {"field": "step"}}}}
+    response = httpx.post(f"{ES_URL}/{ES_INDEX}/_search", json=query, timeout=10)
+    response.raise_for_status()
+    body = response.json()
+    logger.info("Index '%s': %s documents", ES_INDEX, body["hits"]["total"]["value"])
+    for bucket in body["aggregations"]["steps"]["buckets"]:
+        logger.info("  step=%s: %s", bucket["key"], bucket["doc_count"])
+
+
+# ----------------------------------------------------------------------------
 # Flows
 # ----------------------------------------------------------------------------
 @flow(name="install", log_prints=True)
@@ -401,6 +429,23 @@ def flow_mlflow_docker(dockerhub_user: str = DOCKERHUB_USER):
     docker_push(DOCKER_MLFLOW_IMAGE, dockerhub_user)
 
 
+@flow(name="monitoring", log_prints=True)
+def flow_monitoring(
+    n_estimators: int | None = None,
+    max_depth: int | None = None,
+    learning_rate: float | None = None,
+):
+    """Train, evaluate and predict; each step sends its MLflow metrics to Elasticsearch."""
+    start_monitoring_stack()
+    prepare_data()
+    select_features()
+    train_model(False, n_estimators, max_depth, learning_rate)
+    save_model()
+    evaluate_model()
+    predict()
+    check_elasticsearch()
+
+
 @flow(name="clean", log_prints=True)
 def flow_clean():
     """Remove generated files (the saved model in models/ is kept)."""
@@ -425,6 +470,7 @@ FLOWS = {
     "docker": flow_docker,
     "cd": flow_cd,
     "mlflow-docker": flow_mlflow_docker,
+    "monitoring": flow_monitoring,
     "clean": flow_clean,
 }
 
@@ -446,6 +492,12 @@ def main():
 
     if args.flow in ("cd", "mlflow-docker"):
         FLOWS[args.flow](dockerhub_user=args.dockerhub_user)
+    elif args.flow == "monitoring":
+        FLOWS[args.flow](
+            n_estimators=args.n_estimators,
+            max_depth=args.max_depth,
+            learning_rate=args.learning_rate,
+        )
     elif args.flow in ("train", "entrainement", "all"):
         FLOWS[args.flow](
             optimize=args.optimize,

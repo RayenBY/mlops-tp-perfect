@@ -35,6 +35,7 @@ import joblib
 import mlflow
 
 from model_pipeline import (
+    MLFLOW_EXPERIMENT,
     REGISTERED_MODEL_NAME,
     evaluate_model,
     load_model,
@@ -42,6 +43,8 @@ from model_pipeline import (
     prepare_data,
     save_model,
     select_features,
+    send_run_to_elasticsearch,
+    send_to_elasticsearch,
     setup_mlflow,
     train_model,
 )
@@ -104,6 +107,7 @@ def run_train(args):
     with open(RUN_ID_PATH, "w") as f:
         f.write(run.info.run_id)
     print(f"[main] MLflow run '{run_name}' ({run.info.run_id})")
+    send_run_to_elasticsearch(run.info.run_id, "train")  # monitoring (Atelier 7)
 
     joblib.dump((pipeline, columns), TRAINED_PATH)
     print(f"[main] Trained model kept in {TRAINED_PATH} (run 'python main.py save' next)")
@@ -132,18 +136,25 @@ def run_evaluate(args):
     pipeline, columns = load_model(args.model)
 
     setup_mlflow()
-    run_id = None
-    if os.path.exists(RUN_ID_PATH):
-        with open(RUN_ID_PATH) as f:
-            run_id = f.read().strip() or None
+    run_id = _last_run_id()
+    with mlflow.start_run(run_id=run_id, run_name=None if run_id else "evaluate") as run:
+        evaluate_model(pipeline, columns, data["X_test"], data["y_test"])
+    print(f"[main] Metrics logged to MLflow run {run.info.run_id}")
+    send_run_to_elasticsearch(run.info.run_id, "evaluate")  # monitoring (Atelier 7)
+
+
+def _last_run_id():
+    """MLflow run of the last training, or None if there is none (or it was deleted)."""
+    if not os.path.exists(RUN_ID_PATH):
+        return None
+    with open(RUN_ID_PATH) as f:
+        run_id = f.read().strip() or None
     if run_id:
         try:
             mlflow.get_run(run_id)
         except mlflow.exceptions.MlflowException:
-            run_id = None  # run deleted or from another database: start a new one
-    with mlflow.start_run(run_id=run_id, run_name=None if run_id else "evaluate") as run:
-        evaluate_model(pipeline, columns, data["X_test"], data["y_test"])
-    print(f"[main] Metrics logged to MLflow run {run.info.run_id}")
+            return None  # run deleted or from another database
+    return run_id
 
 
 def run_predict(args):
@@ -156,6 +167,21 @@ def run_predict(args):
     result.to_csv(PREDICTIONS_PATH, index_label="index")
     print(result.to_string())
     print(f"[main] Predictions saved to {PREDICTIONS_PATH}")
+
+    # monitoring (Atelier 7): what the model predicted, linked to its training run
+    setup_mlflow()
+    send_to_elasticsearch(
+        {
+            "@timestamp": datetime.now().astimezone().isoformat(),
+            "step": "predict",
+            "run_id": _last_run_id(),
+            "experiment_name": MLFLOW_EXPERIMENT,
+            "metric_n_samples": len(result),
+            "metric_prediction": float(result["prediction"].mean()),  # share predicted 1
+            "metric_mean_proba": float(result["proba_readmis"].mean()),
+            "metric_sample_accuracy": float((result["prediction"] == result["reel"]).mean()),
+        }
+    )
 
 
 def run_export(args):

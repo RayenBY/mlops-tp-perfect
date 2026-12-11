@@ -17,6 +17,9 @@ Pipeline steps:
 MLflow (Atelier 5): call setup_mlflow() and open a run (mlflow.start_run()) before
 train_model() / evaluate_model(); they then log their parameters, metrics, artifacts
 and the model into that run. Without an active run they log nothing.
+
+Monitoring (Atelier 7): send_run_to_elasticsearch() copies the params and metrics of
+an MLflow run into Elasticsearch (index 'mlflow-metrics'), to be shown in Kibana.
 """
 
 import os
@@ -590,3 +593,67 @@ def predict(pipeline, columns, X):
     rate = result["prediction"].mean()
     print(f"[predict] {len(result)} predictions, {rate:.1%} predicted readmitted")
     return result
+
+
+# ----------------------------------------------------------------------------
+# 7. Monitoring: send the MLflow metrics to Elasticsearch (Atelier 7)
+# ----------------------------------------------------------------------------
+ES_URL = os.environ.get("ELASTICSEARCH_URL", "http://localhost:9200")
+ES_INDEX = os.environ.get("ELASTICSEARCH_INDEX", "mlflow-metrics")
+ES_MAPPING_FILE = PROJECT_DIR / "elasticsearch_mapping.json"
+
+
+def mlflow_run_to_document(run, step, experiment_name=None):
+    """Turn an MLflow run into one Elasticsearch document (one line in Kibana).
+
+    The params and metrics are kept both grouped ('params', 'metrics') and as flat
+    fields ('param_max_depth', 'metric_test_roc_auc', ...) that Kibana can chart.
+    """
+    info, data = run.info, run.data
+    duration = (info.end_time - info.start_time) / 1000 if info.end_time else None
+    doc = {
+        "@timestamp": pd.Timestamp.now(tz="UTC").isoformat(),
+        "step": step,
+        "run_id": info.run_id,
+        "run_name": info.run_name,
+        "experiment_id": info.experiment_id,
+        "experiment_name": experiment_name,
+        "status": info.status,
+        "duration_seconds": duration,
+        "params": dict(data.params),
+        "metrics": dict(data.metrics),
+    }
+    doc.update({f"param_{name}": value for name, value in data.params.items()})
+    doc.update({f"metric_{name}": value for name, value in data.metrics.items()})
+    return doc
+
+
+def send_to_elasticsearch(doc):
+    """Index one document in Elasticsearch (index created with its mapping if needed).
+
+    Monitoring must never stop the pipeline: if Elasticsearch is not running, or the
+    'elasticsearch' package is missing, print a warning and go on.
+    """
+    try:
+        import json
+
+        from elasticsearch import Elasticsearch
+
+        es = Elasticsearch(ES_URL, request_timeout=5)
+        if not es.indices.exists(index=ES_INDEX):
+            mapping = json.loads(ES_MAPPING_FILE.read_text(encoding="utf-8"))
+            es.indices.create(index=ES_INDEX, **mapping)
+        result = es.index(index=ES_INDEX, document=doc, refresh="wait_for")
+        print(f"[elasticsearch] '{doc['step']}' sent to {ES_URL}/{ES_INDEX} ({result['_id']})")
+        return result["_id"]
+    except Exception as e:
+        print(f"[elasticsearch] WARNING: not sent to {ES_URL} ({type(e).__name__}: {e})")
+        return None
+
+
+def send_run_to_elasticsearch(run_id, step):
+    """Send the params and metrics of an MLflow run (after train or evaluate)."""
+    client = mlflow.MlflowClient()
+    run = client.get_run(run_id)
+    experiment = client.get_experiment(run.info.experiment_id)
+    return send_to_elasticsearch(mlflow_run_to_document(run, step, experiment.name))

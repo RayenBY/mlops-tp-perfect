@@ -199,6 +199,29 @@ python pipeline_prefect.py --flow mlflow-docker
 MLFLOW_TRACKING_URI=http://127.0.0.1:5000 python main.py train   # logs into the container
 ```
 
+## Monitoring with Elasticsearch & Kibana – Atelier 7
+
+`docker-compose.yml` starts **Elasticsearch** (http://localhost:9200) and **Kibana**
+(http://localhost:5601). After each MLflow step, `main.py` sends a document to the
+Elasticsearch index `mlflow-metrics` (mapping in `elasticsearch_mapping.json`):
+
+| Step | What is sent |
+|------|--------------|
+| `train` | run id/name, status, duration, hyperparameters (`param_*`), train time |
+| `evaluate` | the same run with the test metrics (`metric_test_roc_auc`, `metric_test_f1`, ...) |
+| `predict` | share of patients predicted readmitted, mean probability, accuracy on the samples |
+
+If Elasticsearch is not running, the pipeline only prints a warning and goes on.
+
+```bash
+docker compose up -d                       # Elasticsearch + Kibana
+python pipeline_prefect.py --flow mlflow   # MLflow UI (another terminal)
+python pipeline_prefect.py --flow monitoring --max-depth 4 --n-estimators 500
+```
+
+In Kibana: Dev Tools (index `mlflow-metrics`), Stack Management > Data Views
+(`mlflow-metrics`, time field `@timestamp`), then Discover.
+
 ## Tests
 
 ```bash
